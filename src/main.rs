@@ -30,6 +30,26 @@ async fn main() -> Result<()> {
     let output_json = cli.json;
 
     match cli.command {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        Command::Inject {
+            pid,
+            dll,
+            method,
+            timeout,
+        } => {
+            let result =
+                pika::inject::inject(pid, &dll, method, std::time::Duration::from_secs(timeout))?;
+            output!(output_json, result, {
+                println!(
+                    "Loaded {} into PID {} ({}) at {:#x}",
+                    dll.display(),
+                    pid,
+                    result.architecture,
+                    result.module
+                );
+            });
+        }
+
         // ── Server / TUI (non-client commands) ──────────────────────────
         Command::Serve { stdio } => {
             run_platform_check();

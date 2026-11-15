@@ -134,6 +134,18 @@ verifies the region is still classified `Safe` before writing.
 **Result:** Player now has 90 grenades. Game continues running without any stutter or
 GPU interruption.
 
+## DLL injection (experimental)
+
+On an x86-64 Linux host, load an x86 or x64 Windows DLL into a matching running Wine/Proton process:
+
+```bash
+pika inject <linux-pid> ./mod.dll --method iat
+```
+
+This command runs directly without a daemon or Windows helper. It uses `process_vm_readv`/`process_vm_writev` and `/proc/<pid>/mem`, without suspending the process. It requires memory-access permissions, a usable game import, unused PE section padding, and Wine's `Z:` mapping to the Linux root. `--timeout` sets the wait in seconds (default 10).
+
+The import is restored after the attempt. Small loader code/data blocks remain until process exit so concurrent callers can finish safely. A timed-out DLL load may still complete. Live Wine/Proton validation is pending for both architectures.
+
 ## CLI Reference
 
 ```

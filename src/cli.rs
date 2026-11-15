@@ -32,6 +32,17 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[command(about = "Load a Windows DLL into a running Wine/Proton process")]
+    Inject {
+        pid: u32,
+        dll: std::path::PathBuf,
+        #[arg(long, value_enum, default_value = "iat")]
+        method: crate::inject::Method,
+        #[arg(long, default_value = "10", value_parser = clap::value_parser!(u64).range(1..=300))]
+        timeout: u64,
+    },
+
     /// Start the JSON-RPC server daemon
     Serve {
         /// Use stdin/stdout instead of Unix socket
