@@ -35,8 +35,10 @@ async fn main() -> Result<()> {
             pid,
             dll,
             method,
+            delay,
             timeout,
         } => {
+            tokio::time::sleep(std::time::Duration::from_secs(u64::from(delay))).await;
             let result =
                 pika::inject::inject(pid, &dll, method, std::time::Duration::from_secs(timeout))?;
             output!(output_json, result, {

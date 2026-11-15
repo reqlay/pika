@@ -139,10 +139,10 @@ GPU interruption.
 On an x86-64 Linux host, load an x86 or x64 Windows DLL into a matching running Wine/Proton process:
 
 ```bash
-pika inject <linux-pid> ./mod.dll --method iat
+pika inject <linux-pid> ./mod.dll --method iat --delay 5
 ```
 
-This command runs directly without a daemon or Windows helper. It uses `process_vm_readv`/`process_vm_writev` and `/proc/<pid>/mem`, without suspending the process. It requires memory-access permissions, a usable game import, unused PE section padding, and Wine's `Z:` mapping to the Linux root. `--timeout` sets the wait in seconds (default 10).
+This command runs directly without a daemon or Windows helper. It uses `process_vm_readv`/`process_vm_writev` and `/proc/<pid>/mem`, without suspending the process. It requires memory-access permissions, a usable game import, unused PE section padding, and Wine's `Z:` mapping to the Linux root. `--delay` waits before injection, in seconds (default 0). `--timeout` sets the subsequent loader wait in seconds (default 10).
 
 The import is restored after the attempt. Small loader code/data blocks remain until process exit so concurrent callers can finish safely. A timed-out DLL load may still complete. Live Wine/Proton validation is pending for both architectures.
 

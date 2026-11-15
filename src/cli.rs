@@ -39,6 +39,8 @@ pub enum Command {
         dll: std::path::PathBuf,
         #[arg(long, value_enum, default_value = "iat")]
         method: crate::inject::Method,
+        #[arg(long, default_value = "0", help = "Seconds to wait before injection")]
+        delay: u32,
         #[arg(long, default_value = "10", value_parser = clap::value_parser!(u64).range(1..=300))]
         timeout: u64,
     },
