@@ -33,6 +33,10 @@ pub struct Cli {
 #[derive(Subcommand, Debug)]
 pub enum Command {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[command(about = "Launch a game and inject into its Wine process")]
+    Wrap(crate::inject::wrapper::Options),
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[command(about = "Load a Windows DLL into a running Wine/Proton process")]
     Inject {
         pid: u32,

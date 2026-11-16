@@ -144,6 +144,14 @@ pika inject <linux-pid> ./mod.dll --method iat --delay 5
 
 This command runs directly without a daemon or Windows helper. It uses `process_vm_readv`/`process_vm_writev` and `/proc/<pid>/mem`, without suspending the process. It requires memory-access permissions, a usable game import, unused PE section padding, and Wine's `Z:` mapping to the Linux root. `--delay` waits before injection, in seconds (default 0). `--timeout` sets the subsequent loader wait in seconds (default 10).
 
+For Steam launch options, use the wrapper with the executable name of the game, including a game started by another launcher:
+
+```text
+pika wrap /absolute/path/mod.dll --process Game.exe --delay 5 -- %command%
+```
+
+`--process` matches the executable basename case-insensitively within this launch. Omit it when there is exactly one game process. The wrapper follows descendants across launcher exit. The delay starts when the selected process appears (or when `--wait-for-module` loads); injection also waits for a matching architecture, Windows loader, and optional `--wait-for-module <module>`. `--wait-timeout` controls discovery/readiness waiting (default 120 seconds), `--trace-modules` logs newly mapped `.exe`/`.dll` modules with timestamps, and `--log <path>` writes `[pika]` output to a file as well as stderr. It forwards termination signals, waits for the launched command and selected game, and returns the command's exit status. Injection failures are reported on stderr while the game continues. No `pika serve` is needed.
+
 The import is restored after the attempt. Small loader code/data blocks remain until process exit so concurrent callers can finish safely. A timed-out DLL load may still complete. Live Wine/Proton validation is pending for both architectures.
 
 ## CLI Reference
@@ -165,6 +173,8 @@ pika read <pid> <addr>            Hex dump memory
 pika disasm <pid> <addr>          Disassemble instructions
 pika aob <pid> "48 89 ?? 24"      Byte pattern scan with wildcards
 pika pointer-scan <pid> <addr>    Find pointer chains to an address
+pika inject <pid> <dll>           Inject a Windows DLL (--method iat --delay 0 --timeout 10)
+pika wrap [<dll>] -- <cmd...>     Launch a game and inject (--process <exe> --delay 0 --wait-timeout 120)
 ```
 
 Global flags: `--verbose`, `--json`, `--socket <path>`

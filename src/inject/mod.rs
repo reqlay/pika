@@ -1,5 +1,6 @@
 mod pe;
 mod stub;
+pub mod wrapper;
 
 use crate::mem::access::{MemoryAccess, linux::LinuxMemoryAccess};
 use crate::process::maps::RegionSafety;

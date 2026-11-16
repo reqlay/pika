@@ -31,6 +31,11 @@ async fn main() -> Result<()> {
 
     match cli.command {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        Command::Wrap(options) => {
+            std::process::exit(pika::inject::wrapper::run(&options)?);
+        }
+
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         Command::Inject {
             pid,
             dll,
