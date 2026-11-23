@@ -312,6 +312,31 @@ pub enum Command {
         address: String,
     },
 
+    /// Patch many code addresses in one call (requires daemon)
+    ///
+    /// Reads a JSON array of {address, bytes, expected?} objects from stdin,
+    /// or from --file. `bytes` and `expected` are space-separated hex.
+    PatchBatch {
+        /// Process ID
+        pid: u32,
+
+        /// Read the patch array from this file instead of stdin
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+    },
+
+    /// Restore many previously patched addresses in one call (requires daemon)
+    ///
+    /// Reads a JSON array of hex address strings from stdin, or from --file.
+    RestoreBatch {
+        /// Process ID
+        pid: u32,
+
+        /// Read the address array from this file instead of stdin
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+    },
+
     /// List all active code patches (requires daemon)
     PatchList,
 }

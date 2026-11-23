@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use crate::mem::access::MemoryAccess;
 use crate::mem::freeze::{FreezeEntry, FreezeManager};
-use crate::mem::patch::{self, PatchManager};
+use crate::mem::patch::{self, BatchPatch, PatchManager};
 use crate::mem::watch::{WatchConfig, WatchManager, WatchMode, WatchSize};
 use crate::mem::write::write_value;
 use crate::process::pid;
@@ -47,7 +47,8 @@ pub async fn dispatch(state: Arc<RpcState>, req: &JsonRpcRequest) -> JsonRpcResp
     // Heavy handlers: offload to the blocking threadpool to avoid starving
     // Tokio worker threads while Rayon parallelises across memory regions.
     match req.method.as_str() {
-        "scan.start" | "scan.filter" | "scan.aob" | "pointer.scan" => {
+        "scan.start" | "scan.filter" | "scan.aob" | "pointer.scan" | "code.patch_batch"
+        | "code.restore_batch" => {
             let state = state.clone();
             let params = req.params.clone();
             let id = req.id.clone();
@@ -109,6 +110,8 @@ fn dispatch_heavy(state: &RpcState, method: &str, params: &serde_json::Value) ->
         "scan.filter" => handle_scan_filter(state, params),
         "scan.aob" => handle_scan_aob(state, params),
         "pointer.scan" => handle_pointer_scan(state, params),
+        "code.patch_batch" => handle_code_patch_batch(state, params),
+        "code.restore_batch" => handle_code_restore_batch(state, params),
         _ => unreachable!("dispatch_heavy called with non-heavy method: {method}"),
     }
 }
@@ -845,6 +848,129 @@ fn handle_code_list(state: &RpcState) -> MethodResult {
     Ok(json!(state.patch.list()))
 }
 
+/// Apply many code patches in one call, reporting a per-site result.
+///
+/// Each site is applied independently; a failure does not roll back sites that
+/// already succeeded. The caller restores applied addresses via `code.restore_batch`.
+fn handle_code_patch_batch(state: &RpcState, params: &serde_json::Value) -> MethodResult {
+    let pid = params
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32)
+        .ok_or_else(|| JsonRpcResponse::err(None, INVALID_PARAMS, "missing 'pid'"))?;
+    let patches = params
+        .get("patches")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| JsonRpcResponse::err(None, INVALID_PARAMS, "missing 'patches' array"))?;
+
+    let mut results: Vec<serde_json::Value> = vec![json!({}); patches.len()];
+    let mut pending: Vec<BatchPatch> = Vec::new();
+    let mut pending_idx: Vec<usize> = Vec::new();
+    let mut applied = 0usize;
+    let mut failed = 0usize;
+
+    for (i, entry) in patches.iter().enumerate() {
+        match parse_batch_patch(entry) {
+            Ok(bp) => {
+                pending.push(bp);
+                pending_idx.push(i);
+            }
+            Err(error) => {
+                failed += 1;
+                let address = parse_hex_address(entry.get("address"))
+                    .map(|a| format!("{a:#x}"))
+                    .unwrap_or_default();
+                results[i] = json!({ "address": address, "ok": false, "error": error });
+            }
+        }
+    }
+
+    for (j, outcome) in state.patch.patch_batch(pid, &pending).into_iter().enumerate() {
+        let i = pending_idx[j];
+        let address = format!("{:#x}", pending[j].address);
+        match outcome {
+            Ok(record) => {
+                applied += 1;
+                results[i] = json!({
+                    "address": address,
+                    "ok": true,
+                    "original_bytes": patch::hex_encode(&record.original_bytes),
+                });
+            }
+            Err(error) => {
+                failed += 1;
+                results[i] = json!({ "address": address, "ok": false, "error": error });
+            }
+        }
+    }
+
+    Ok(json!({ "applied": applied, "failed": failed, "results": results }))
+}
+
+/// Parse one `code.patch_batch` entry into a [`BatchPatch`].
+fn parse_batch_patch(entry: &serde_json::Value) -> Result<BatchPatch, String> {
+    let address = parse_hex_address(entry.get("address"))
+        .ok_or_else(|| "missing or invalid 'address'".to_string())?;
+    let bytes_hex = entry
+        .get("bytes")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "missing 'bytes'".to_string())?;
+    let bytes = patch::hex_decode(bytes_hex).map_err(|e| format!("invalid hex bytes: {e}"))?;
+    let expected = match entry.get("expected").and_then(|v| v.as_str()) {
+        Some(s) => Some(patch::hex_decode(s).map_err(|e| format!("invalid expected hex: {e}"))?),
+        None => None,
+    };
+    Ok(BatchPatch {
+        address,
+        bytes,
+        expected,
+    })
+}
+
+/// Restore many previously patched addresses in one call.
+fn handle_code_restore_batch(state: &RpcState, params: &serde_json::Value) -> MethodResult {
+    let pid = params
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32)
+        .ok_or_else(|| JsonRpcResponse::err(None, INVALID_PARAMS, "missing 'pid'"))?;
+    let addresses = params
+        .get("addresses")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| JsonRpcResponse::err(None, INVALID_PARAMS, "missing 'addresses' array"))?;
+
+    let mut results = Vec::with_capacity(addresses.len());
+    let mut restored = 0usize;
+    let mut failed = 0usize;
+    for entry in addresses {
+        let Some(address) = parse_hex_address(Some(entry)) else {
+            failed += 1;
+            results.push(json!({
+                "address": entry.as_str().unwrap_or(""),
+                "ok": false,
+                "error": "missing or invalid 'address'",
+            }));
+            continue;
+        };
+        match state.patch.restore_at(pid, address) {
+            Ok(()) => {
+                restored += 1;
+                results.push(json!({ "address": format!("{address:#x}"), "ok": true }));
+            }
+            Err(e) => {
+                failed += 1;
+                results.push(json!({
+                    "address": format!("{address:#x}"),
+                    "ok": false,
+                    "error": e.to_string(),
+                }));
+            }
+        }
+    }
+
+    Ok(json!({ "restored": restored, "failed": failed, "results": results }))
+}
+
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 /// Parse a hex address string like "0x7f2012340000" or "7f2012340000".
@@ -884,6 +1010,119 @@ mod tests {
             safety: RegionSafety::Safe,
         }]);
         Arc::new(RpcState::new(Arc::new(mock)))
+    }
+
+    /// State with an executable code region and a mock-backed code writer.
+    fn make_code_state() -> Arc<RpcState> {
+        let mock = Arc::new(MockMemoryAccess::new(100));
+        let mut code = vec![0x90u8; 4096];
+        code[0..6].copy_from_slice(&[0x8b, 0x0c, 0x8b, 0x33, 0x0c, 0x82]);
+        code[0x100..0x106].copy_from_slice(&[0x8b, 0x0c, 0x8b, 0x33, 0x0c, 0x82]);
+        mock.add_region(0x0001_4000_0000, code);
+        mock.set_maps(vec![MapRegion {
+            start: 0x0001_4000_0000,
+            end: 0x0001_4000_1000,
+            permissions: Permissions {
+                read: true,
+                write: false,
+                execute: true,
+                shared: false,
+            },
+            offset: 0,
+            device: "00:00".to_string(),
+            inode: 0,
+            pathname: "game.exe".to_string(),
+            safety: RegionSafety::ReadOnly,
+        }]);
+        let writer_mock = mock.clone();
+        let writer = Box::new(move |pid, addr, data: &[u8]| writer_mock.write(pid, addr, data));
+        let mem: Arc<dyn MemoryAccess> = mock.clone();
+        Arc::new(RpcState {
+            sessions: SessionRegistry::new(),
+            freeze: FreezeManager::new(mem.clone()),
+            patch: PatchManager::new_with_writer(mem.clone(), writer),
+            watch: WatchManager::new(mem.clone()),
+            mem,
+        })
+    }
+
+    fn read_bytes(state: &RpcState, address: u64, n: usize) -> Vec<u8> {
+        let mut buf = vec![0u8; n];
+        state.mem.read(100, address, &mut buf).unwrap();
+        buf
+    }
+
+    #[test]
+    fn patch_batch_applies_and_backs_up() {
+        let state = make_code_state();
+        let sig = "8b 0c 8b 33 0c 82";
+        let params = json!({
+            "pid": 100,
+            "patches": [
+                { "address": "0x140000000", "bytes": "48 31 c9 90 90 90", "expected": sig },
+                { "address": "0x140000100", "bytes": "48 31 c9 90 90 90", "expected": sig },
+            ],
+        });
+        let result = handle_code_patch_batch(&state, &params).unwrap();
+        assert_eq!(result["applied"], 2);
+        assert_eq!(result["failed"], 0);
+        assert_eq!(result["results"][0]["original_bytes"], sig);
+        assert_eq!(
+            read_bytes(&state, 0x0001_4000_0000, 6),
+            vec![0x48, 0x31, 0xc9, 0x90, 0x90, 0x90]
+        );
+        assert_eq!(
+            read_bytes(&state, 0x0001_4000_0100, 6),
+            vec![0x48, 0x31, 0xc9, 0x90, 0x90, 0x90]
+        );
+    }
+
+    #[test]
+    fn patch_batch_expected_mismatch_does_not_write() {
+        let state = make_code_state();
+        let params = json!({
+            "pid": 100,
+            "patches": [
+                { "address": "0x140000000", "bytes": "48 31 c9 90 90 90", "expected": "00 00 00 00 00 00" },
+            ],
+        });
+        let result = handle_code_patch_batch(&state, &params).unwrap();
+        assert_eq!(result["applied"], 0);
+        assert_eq!(result["failed"], 1);
+        assert_eq!(result["results"][0]["ok"], false);
+        assert_eq!(
+            read_bytes(&state, 0x0001_4000_0000, 6),
+            vec![0x8b, 0x0c, 0x8b, 0x33, 0x0c, 0x82]
+        );
+    }
+
+    #[test]
+    fn restore_batch_restores_originals() {
+        let state = make_code_state();
+        let sig = "8b 0c 8b 33 0c 82";
+        let patch_params = json!({
+            "pid": 100,
+            "patches": [
+                { "address": "0x140000000", "bytes": "48 31 c9 90 90 90", "expected": sig },
+                { "address": "0x140000100", "bytes": "48 31 c9 90 90 90", "expected": sig },
+            ],
+        });
+        handle_code_patch_batch(&state, &patch_params).unwrap();
+        let restore_params = json!({
+            "pid": 100,
+            "addresses": ["0x140000000", "0x140000100"],
+        });
+        let result = handle_code_restore_batch(&state, &restore_params).unwrap();
+        assert_eq!(result["restored"], 2);
+        assert_eq!(result["failed"], 0);
+        assert_eq!(
+            read_bytes(&state, 0x0001_4000_0000, 6),
+            vec![0x8b, 0x0c, 0x8b, 0x33, 0x0c, 0x82]
+        );
+        assert_eq!(
+            read_bytes(&state, 0x0001_4000_0100, 6),
+            vec![0x8b, 0x0c, 0x8b, 0x33, 0x0c, 0x82]
+        );
     }
 
     #[tokio::test]

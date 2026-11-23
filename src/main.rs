@@ -599,6 +599,72 @@ async fn main() -> Result<()> {
             });
         }
 
+        Command::PatchBatch {
+            pid,
+            file,
+        } => {
+            let input = read_batch_input(file)?;
+            let patches: serde_json::Value = serde_json::from_str(&input)?;
+            if !patches.is_array() {
+                anyhow::bail!("patch-batch input must be a JSON array of patch objects");
+            }
+            let result = client
+                .call(
+                    "code.patch_batch",
+                    json!({ "pid": pid, "patches": patches }),
+                )
+                .await?;
+            output!(output_json, result, {
+                println!(
+                    "Patched {} site(s), {} failed",
+                    result["applied"].as_u64().unwrap_or(0),
+                    result["failed"].as_u64().unwrap_or(0),
+                );
+                for r in result["results"].as_array().unwrap_or(&Vec::new()) {
+                    if !r["ok"].as_bool().unwrap_or(false) {
+                        eprintln!(
+                            "  FAILED {}: {}",
+                            r["address"].as_str().unwrap_or("?"),
+                            r["error"].as_str().unwrap_or("?"),
+                        );
+                    }
+                }
+            });
+        }
+
+        Command::RestoreBatch {
+            pid,
+            file,
+        } => {
+            let input = read_batch_input(file)?;
+            let addresses: serde_json::Value = serde_json::from_str(&input)?;
+            if !addresses.is_array() {
+                anyhow::bail!("restore-batch input must be a JSON array of address strings");
+            }
+            let result = client
+                .call(
+                    "code.restore_batch",
+                    json!({ "pid": pid, "addresses": addresses }),
+                )
+                .await?;
+            output!(output_json, result, {
+                println!(
+                    "Restored {} site(s), {} failed",
+                    result["restored"].as_u64().unwrap_or(0),
+                    result["failed"].as_u64().unwrap_or(0),
+                );
+                for r in result["results"].as_array().unwrap_or(&Vec::new()) {
+                    if !r["ok"].as_bool().unwrap_or(false) {
+                        eprintln!(
+                            "  FAILED {}: {}",
+                            r["address"].as_str().unwrap_or("?"),
+                            r["error"].as_str().unwrap_or("?"),
+                        );
+                    }
+                }
+            });
+        }
+
         Command::PatchList => {
             let result = client.call("code.list", json!({})).await?;
             output!(output_json, result, {
@@ -621,6 +687,19 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Read batch input from `--file`, or from stdin when no file is given.
+fn read_batch_input(file: Option<std::path::PathBuf>) -> Result<String> {
+    use std::io::Read as _;
+    match file {
+        Some(path) => Ok(std::fs::read_to_string(path)?),
+        None => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            Ok(input)
+        }
+    }
 }
 
 /// Create the appropriate memory access implementation (for serve/tui only).

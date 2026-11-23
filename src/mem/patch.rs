@@ -1,5 +1,5 @@
 use crate::mem::access::MemoryAccess;
-use crate::process::maps::RegionSafety;
+use crate::process::maps::{MapRegion, RegionSafety};
 use anyhow::Result;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,14 @@ pub struct PatchRecordJson {
     pub original_bytes: String,
     pub patched_bytes: String,
     pub description: String,
+}
+
+/// One site in a batch code patch. `expected`, when present, must match the
+/// current bytes exactly before the patch is written.
+pub struct BatchPatch {
+    pub address: u64,
+    pub bytes: Vec<u8>,
+    pub expected: Option<Vec<u8>>,
 }
 
 /// Pluggable code-write function for testing on non-Linux.
@@ -135,7 +143,11 @@ impl PatchManager {
         }
 
         validate_code_address(self.mem.as_ref(), pid, address, bytes.len())?;
+        self.patch_at_unchecked(pid, address, bytes)
+    }
 
+    /// Back up and write bytes at a code address whose region is already validated.
+    fn patch_at_unchecked(&self, pid: u32, address: u64, bytes: &[u8]) -> Result<PatchRecord> {
         // Back up original bytes
         let mut original = vec![0u8; bytes.len()];
         let read = self.mem.read(pid, address, &mut original)?;
@@ -165,6 +177,57 @@ impl PatchManager {
         );
 
         Ok(record)
+    }
+
+    /// Apply many patches against a single `/proc/pid/maps` snapshot.
+    ///
+    /// Parsing maps once for the whole batch (rather than per site) keeps the
+    /// window in which an integrity check can fire on a half-patched chain small
+    /// enough to survive Arxan-protected games. Each site is independent; a
+    /// failure does not roll back sites that already succeeded.
+    pub fn patch_batch(
+        &self,
+        pid: u32,
+        entries: &[BatchPatch],
+    ) -> Vec<Result<PatchRecord, String>> {
+        let regions = match self.mem.read_maps(pid) {
+            Ok(r) => r,
+            Err(e) => return entries.iter().map(|_| Err(e.to_string())).collect(),
+        };
+        entries
+            .iter()
+            .map(|e| self.patch_batch_entry(pid, &regions, e))
+            .collect()
+    }
+
+    fn patch_batch_entry(
+        &self,
+        pid: u32,
+        regions: &[MapRegion],
+        entry: &BatchPatch,
+    ) -> Result<PatchRecord, String> {
+        if entry.bytes.is_empty() {
+            return Err("patch bytes cannot be empty".to_string());
+        }
+        validate_code_regions(regions, entry.address, entry.bytes.len())
+            .map_err(|e| e.to_string())?;
+
+        if let Some(expected) = &entry.expected {
+            if expected.is_empty() {
+                return Err("expected bytes cannot be empty".to_string());
+            }
+            let mut current = vec![0u8; expected.len()];
+            let read = self
+                .mem
+                .read(pid, entry.address, &mut current)
+                .map_err(|e| e.to_string())?;
+            if read != expected.len() || &current != expected {
+                return Err(format!("bytes at {:#x} do not match expected", entry.address));
+            }
+        }
+
+        self.patch_at_unchecked(pid, entry.address, &entry.bytes)
+            .map_err(|e| e.to_string())
     }
 
     /// Restore original bytes at a previously patched address.
@@ -273,6 +336,11 @@ fn validate_code_address(
     size: usize,
 ) -> Result<()> {
     let regions = mem.read_maps(pid)?;
+    validate_code_regions(&regions, address, size)
+}
+
+/// Verify `address..address+size` against an already-read maps snapshot.
+fn validate_code_regions(regions: &[MapRegion], address: u64, size: usize) -> Result<()> {
     let end = address + size as u64;
 
     let region = regions
@@ -353,6 +421,54 @@ mod tests {
             safety: RegionSafety::ReadOnly,
         }]);
         Arc::new(mock)
+    }
+
+    struct CountingMaps {
+        inner: Arc<MockMemoryAccess>,
+        map_reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl MemoryAccess for CountingMaps {
+        fn read(&self, pid: u32, address: u64, buffer: &mut [u8]) -> Result<usize> {
+            self.inner.read(pid, address, buffer)
+        }
+        fn write(&self, pid: u32, address: u64, data: &[u8]) -> Result<usize> {
+            self.inner.write(pid, address, data)
+        }
+        fn read_maps(&self, pid: u32) -> Result<Vec<MapRegion>> {
+            self.map_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.read_maps(pid)
+        }
+    }
+
+    #[test]
+    fn patch_batch_reads_maps_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mock = mock_with_code_region();
+        let counter = Arc::new(AtomicUsize::new(0));
+        let counting = Arc::new(CountingMaps {
+            inner: mock.clone(),
+            map_reads: counter.clone(),
+        });
+        let writer_mock = mock.clone();
+        let writer = Box::new(move |pid, addr, data: &[u8]| writer_mock.write(pid, addr, data));
+        let mgr = PatchManager::new_with_writer(counting, writer);
+        let entries = vec![
+            BatchPatch {
+                address: 0x0001_4000_0000,
+                bytes: vec![0x90; 3],
+                expected: None,
+            },
+            BatchPatch {
+                address: 0x0001_4000_0010,
+                bytes: vec![0x90; 3],
+                expected: None,
+            },
+        ];
+        let results = mgr.patch_batch(1, &entries);
+        assert!(results.iter().all(|r| r.is_ok()));
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
 
     fn mock_with_nevertough_region() -> Arc<MockMemoryAccess> {
