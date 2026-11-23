@@ -885,6 +885,7 @@ fn handle_code_patch_batch(state: &RpcState, params: &serde_json::Value) -> Meth
         }
     }
 
+    let _guard = suspend_guard(params, pid)?;
     for (j, outcome) in state.patch.patch_batch(pid, &pending).into_iter().enumerate() {
         let i = pending_idx[j];
         let address = format!("{:#x}", pending[j].address);
@@ -905,6 +906,27 @@ fn handle_code_patch_batch(state: &RpcState, params: &serde_json::Value) -> Meth
     }
 
     Ok(json!({ "applied": applied, "failed": failed, "results": results }))
+}
+
+/// Optionally suspend the target's threads for the duration of a batch.
+///
+/// The returned guard resumes them on drop, so the batch is atomic from the
+/// target's point of view even when a site fails. Needed for Arxan-protected
+/// games whose integrity checks run continuously while code is being patched.
+fn suspend_guard(
+    params: &serde_json::Value,
+    pid: u32,
+) -> Result<Option<crate::process::suspend::ThreadSuspender>, JsonRpcResponse> {
+    if !params
+        .get("suspend")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return Ok(None);
+    }
+    crate::process::suspend::ThreadSuspender::suspend(pid)
+        .map(Some)
+        .map_err(|e| JsonRpcResponse::err(None, INTERNAL_ERROR, e.to_string()))
 }
 
 /// Parse one `code.patch_batch` entry into a [`BatchPatch`].
@@ -942,6 +964,7 @@ fn handle_code_restore_batch(state: &RpcState, params: &serde_json::Value) -> Me
     let mut results = Vec::with_capacity(addresses.len());
     let mut restored = 0usize;
     let mut failed = 0usize;
+    let _guard = suspend_guard(params, pid)?;
     for entry in addresses {
         let Some(address) = parse_hex_address(Some(entry)) else {
             failed += 1;

@@ -323,6 +323,10 @@ pub enum Command {
         /// Read the patch array from this file instead of stdin
         #[arg(long)]
         file: Option<std::path::PathBuf>,
+
+        /// Suspend the target's threads while patching (atomic, for Arxan games)
+        #[arg(long)]
+        suspend: bool,
     },
 
     /// Restore many previously patched addresses in one call (requires daemon)
@@ -335,6 +339,10 @@ pub enum Command {
         /// Read the address array from this file instead of stdin
         #[arg(long)]
         file: Option<std::path::PathBuf>,
+
+        /// Suspend the target's threads while restoring (atomic, for Arxan games)
+        #[arg(long)]
+        suspend: bool,
     },
 
     /// List all active code patches (requires daemon)

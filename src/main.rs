@@ -602,6 +602,7 @@ async fn main() -> Result<()> {
         Command::PatchBatch {
             pid,
             file,
+            suspend,
         } => {
             let input = read_batch_input(file)?;
             let patches: serde_json::Value = serde_json::from_str(&input)?;
@@ -611,7 +612,7 @@ async fn main() -> Result<()> {
             let result = client
                 .call(
                     "code.patch_batch",
-                    json!({ "pid": pid, "patches": patches }),
+                    json!({ "pid": pid, "patches": patches, "suspend": suspend }),
                 )
                 .await?;
             output!(output_json, result, {
@@ -635,6 +636,7 @@ async fn main() -> Result<()> {
         Command::RestoreBatch {
             pid,
             file,
+            suspend,
         } => {
             let input = read_batch_input(file)?;
             let addresses: serde_json::Value = serde_json::from_str(&input)?;
@@ -644,7 +646,7 @@ async fn main() -> Result<()> {
             let result = client
                 .call(
                     "code.restore_batch",
-                    json!({ "pid": pid, "addresses": addresses }),
+                    json!({ "pid": pid, "addresses": addresses, "suspend": suspend }),
                 )
                 .await?;
             output!(output_json, result, {
