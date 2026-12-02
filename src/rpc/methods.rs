@@ -878,8 +878,7 @@ fn handle_code_patch_batch(state: &RpcState, params: &serde_json::Value) -> Meth
             Err(error) => {
                 failed += 1;
                 let address = parse_hex_address(entry.get("address"))
-                    .map(|a| format!("{a:#x}"))
-                    .unwrap_or_default();
+                    .map_or_else(String::new, |a| format!("{a:#x}"));
                 results[i] = json!({ "address": address, "ok": false, "error": error });
             }
         }
